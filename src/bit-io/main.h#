@@ -17,6 +17,17 @@ extern static [c, "hk_parser"] is
     fn hk_map_key_count(handle: int, key: string) -> int
     fn hk_map_key_at(handle: int, key: string, index: int) -> string
     fn hk_serialize(handle: int) -> string
+    ;; ── 4.0: construction, mutation and output — same operations as the
+    ;; Lua library (`new`, `clone`, `set`, `delete`, `write_file`).
+    fn hk_version() -> string
+    fn hk_new() -> int
+    fn hk_clone(handle: int) -> int
+    fn hk_set_string(handle: int, key: string, value: string) -> int
+    fn hk_set_number(handle: int, key: string, value: f64) -> int
+    fn hk_set_bool(handle: int, key: string, value: int) -> int
+    fn hk_delete(handle: int, key: string) -> int
+    fn hk_write_file(handle: int, path: string) -> int
+    fn hk_array_get_bool(handle: int, key: string, index: int) -> int
     fn hk_last_error() -> string
     fn hk_free_string(s: string)
 end
@@ -39,6 +50,18 @@ end
 ;; Parse a `.hk` file from disk. Same error convention as `parse`.
 pub fn parse_file(path: string) -> HkConfig is
     return HkConfig { _handle: hk_parse_file(path) }
+end
+
+;; hk-parser library version (e.g. "4.0.0"). Identical for the Rust crate,
+;; the H# binding and the pure-Lua library.
+pub fn version() -> string is
+    return hk_version()
+end
+
+;; A new, empty document (build one up with `set`/`set_number`/`set_bool`,
+;; then `to_string_hk` or `write_file`). Always valid.
+pub fn new() -> HkConfig is
+    return HkConfig { _handle: hk_new() }
 end
 
 ;; The last error message recorded on the native side ("" if none, or
@@ -143,6 +166,45 @@ impl HkConfig is
             i += 1
         end
         return out
+    end
+
+    ;; Element `index` of the array at `key` as a bool (`false` if absent / not a bool).
+    fn array_get_bool(self, key: string, index: int) -> bool is
+        return hk_array_get_bool(self._handle, key, index) == 1
+    end
+
+    ;; ── 4.0: editing ──────────────────────────────────────────────────────
+    ;; `key` is a dotted path ("package.name", "list[2]"); missing sections
+    ;; and maps are created, an existing key keeps its position. Each returns
+    ;; `true` on success, `false` + `last_error()` otherwise.
+    fn set(self, key: string, value: string) -> bool is
+        return hk_set_string(self._handle, key, value) == 1
+    end
+
+    fn set_number(self, key: string, value: f64) -> bool is
+        return hk_set_number(self._handle, key, value) == 1
+    end
+
+    fn set_bool(self, key: string, value: bool) -> bool is
+        if value is
+            return hk_set_bool(self._handle, key, 1) == 1
+        end
+        return hk_set_bool(self._handle, key, 0) == 1
+    end
+
+    ;; Remove the value at `key`. `true` if something was removed.
+    fn delete(self, key: string) -> bool is
+        return hk_delete(self._handle, key) == 1
+    end
+
+    ;; An independent deep copy (free it separately).
+    fn clone(self) -> HkConfig is
+        return HkConfig { _handle: hk_clone(self._handle) }
+    end
+
+    ;; Write the document to `path` (key order preserved).
+    fn write_file(self, path: string) -> bool is
+        return hk_write_file(self._handle, path) == 1
     end
 
     ;; Serialize the whole (possibly `resolve`d) document back to `.hk` text.
