@@ -420,8 +420,10 @@ fn parse_simple_value(s: &str, line: usize, column: usize) -> Result<HkValue, Hk
         return Ok(HkValue::Number(n));
     }
 
-    // Quoted string
-    if s.starts_with('"') && s.ends_with('"') {
+    // Quoted string. `len() >= 2` matters: a lone `"` both starts and ends
+    // with a quote, and slicing `s[1..0]` used to panic (fixed in 4.0 — a
+    // lone quote is now just a plain string).
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
         let inner = &s[1..s.len() - 1];
         let mut result = String::new();
         let mut chars = inner.chars();
