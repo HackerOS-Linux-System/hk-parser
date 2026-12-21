@@ -1,7 +1,5 @@
 mod error;
 mod ffi;
-#[cfg(feature = "lua")]
-mod lua;
 mod parser;
 mod resolve;
 mod serialize;
@@ -18,7 +16,7 @@ pub use serialize::{serialize_hk, write_hk_file};
 pub use value::{HkConfig, HkValue};
 
 // `ffi`'s functions are all `#[no_mangle] extern "C"` — the C ABI itself
-// is the public interface (see `src/bytes-io/main.h#`'s `extern dynamic
+// is the public interface (see `src/bit-io/main.h#`'s `extern dynamic
 // [c, "hk_parser"]` block), so nothing from that module needs a `pub use`
 // re-export here for other *Rust* code to see; declaring the module above
 // is what makes `cargo build --release` (with `crate-type` including
