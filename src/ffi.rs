@@ -1,10 +1,11 @@
 use crate::error::HkError;
 use crate::parser::{load_hk_file, parse_hk};
-use crate::resolve::{get_value_by_path, resolve_interpolations};
-use crate::serialize::serialize_hk;
+use crate::resolve::{get_value_by_path, remove_value_by_path, resolve_interpolations, set_value_by_path};
+use crate::serialize::{serialize_hk, write_hk_file};
 use crate::value::{HkConfig, HkValue};
 
 use lazy_static::lazy_static;
+use indexmap::IndexMap;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -326,6 +327,134 @@ fn map_at<'a>(cfg: &'a HkConfig, key: &str) -> Option<&'a indexmap::IndexMap<Str
     get_value_by_path(key, cfg).and_then(|v| v.as_map().ok())
 }
 
+// ─── 4.0: construction, mutation and output (parity with the Lua library) ───
+
+/// Library version, e.g. `"4.0.0"`.
+#[no_mangle]
+pub extern "C" fn hk_version() -> *mut c_char {
+    to_c_string(env!("CARGO_PKG_VERSION").to_string())
+}
+
+/// New, empty document. Always returns a valid (non-zero) handle.
+#[no_mangle]
+pub extern "C" fn hk_new() -> i32 {
+    store_config(IndexMap::new())
+}
+
+/// Independent deep copy of a document (`0` + `hk_last_error` for an unknown handle).
+#[no_mangle]
+pub extern "C" fn hk_clone(handle: i32) -> i32 {
+    match with_config(handle, |cfg| cfg.clone()) {
+        Some(cfg) => store_config(cfg),
+        None => {
+            set_error(format!("hk_clone: unknown handle {handle}"));
+            0
+        }
+    }
+}
+
+fn set_at(handle: i32, key: *const c_char, value: HkValue, what: &str) -> i32 {
+    let key = match unsafe { read_c_str(key) } {
+        Some(k) => k,
+        None => {
+            set_error(format!("{what}: null key pointer"));
+            return 0;
+        }
+    };
+    match with_config_mut(handle, |cfg| set_value_by_path(cfg, &key, value)) {
+        Some(Ok(())) => {
+            clear_error();
+            1
+        }
+        Some(Err(e)) => {
+            set_error(format!("{key}: {}", err_to_string(e)));
+            0
+        }
+        None => {
+            set_error(format!("{what}: unknown handle {handle}"));
+            0
+        }
+    }
+}
+
+/// Set `key` (dotted path, same syntax as the getters; missing sections/maps
+/// are created) to a string. `1` on success, `0` + `hk_last_error` otherwise.
+#[no_mangle]
+pub extern "C" fn hk_set_string(handle: i32, key: *const c_char, value: *const c_char) -> i32 {
+    let value = unsafe { read_c_str(value) }.unwrap_or_default();
+    set_at(handle, key, HkValue::String(value), "hk_set_string")
+}
+
+#[no_mangle]
+pub extern "C" fn hk_set_number(handle: i32, key: *const c_char, value: f64) -> i32 {
+    if !value.is_finite() {
+        set_error("hk_set_number: NaN and infinity cannot be stored in a .hk file".to_string());
+        return 0;
+    }
+    set_at(handle, key, HkValue::Number(value), "hk_set_number")
+}
+
+#[no_mangle]
+pub extern "C" fn hk_set_bool(handle: i32, key: *const c_char, value: i32) -> i32 {
+    set_at(handle, key, HkValue::Bool(value != 0), "hk_set_bool")
+}
+
+/// Remove the value at `key`. `1` if something was removed, else `0`.
+#[no_mangle]
+pub extern "C" fn hk_delete(handle: i32, key: *const c_char) -> i32 {
+    let key = match unsafe { read_c_str(key) } {
+        Some(k) => k,
+        None => return 0,
+    };
+    with_config_mut(handle, |cfg| remove_value_by_path(cfg, &key).is_some()).unwrap_or(false) as i32
+}
+
+/// Write the document to `path`. `1` on success, `0` + `hk_last_error` otherwise.
+#[no_mangle]
+pub extern "C" fn hk_write_file(handle: i32, path: *const c_char) -> i32 {
+    let path = match unsafe { read_c_str(path) } {
+        Some(p) => p,
+        None => {
+            set_error("hk_write_file: null path pointer".to_string());
+            return 0;
+        }
+    };
+    match with_config(handle, |cfg| write_hk_file(&path, cfg)) {
+        Some(Ok(())) => {
+            clear_error();
+            1
+        }
+        Some(Err(e)) => {
+            set_error(format!("IO error: {e}"));
+            0
+        }
+        None => {
+            set_error(format!("hk_write_file: unknown handle {handle}"));
+            0
+        }
+    }
+}
+
+/// Element `index` of the array at `key` as a bool (`0` if absent / not a bool).
+#[no_mangle]
+pub extern "C" fn hk_array_get_bool(handle: i32, key: *const c_char, index: i32) -> i32 {
+    let key = match unsafe { read_c_str(key) } {
+        Some(k) => k,
+        None => return 0,
+    };
+    if index < 0 {
+        return 0;
+    }
+    with_config(handle, |cfg| {
+        get_value_by_path(&key, cfg)
+            .and_then(|v| v.as_array().ok())
+            .and_then(|a| a.get(index as usize))
+            .and_then(|v| v.as_bool().ok())
+    })
+    .flatten()
+    .unwrap_or(false) as i32
+}
+
 // ─── Serialization / errors ─────────────────────────────────────────────────
 
 /// Serialize the whole (possibly `resolve`d) document back to `.hk` text.
@@ -488,5 +617,48 @@ mod tests {
             let err = from_c(hk_last_error());
             assert!(!err.is_empty());
         }
+    }
+    #[test]
+    fn construct_mutate_and_write() {
+        let h = hk_new();
+        assert_ne!(h, 0);
+        assert_eq!(hk_set_string(h, cstr("pkg.name").as_ptr(), cstr("demo").as_ptr()), 1);
+        assert_eq!(hk_set_number(h, cstr("pkg.build.level").as_ptr(), 3.0), 1);
+        assert_eq!(hk_set_bool(h, cstr("pkg.on").as_ptr(), 1), 1);
+        assert_eq!(hk_set_number(h, cstr("pkg.bad").as_ptr(), f64::NAN), 0);
+        assert_eq!(hk_set_string(h, cstr("top").as_ptr(), cstr("x").as_ptr()), 0, "top level must be a section");
+        unsafe {
+            assert_eq!(from_c(hk_get_string(h, cstr("pkg.name").as_ptr())), "demo");
+            assert_eq!(hk_get_number(h, cstr("pkg.build.level").as_ptr()), 3.0);
+            assert_eq!(hk_get_bool(h, cstr("pkg.on").as_ptr()), 1);
+        }
+        let c = hk_clone(h);
+        assert_ne!(c, 0);
+        assert_eq!(hk_delete(c, cstr("pkg.on").as_ptr()), 1);
+        assert_eq!(hk_delete(c, cstr("pkg.on").as_ptr()), 0);
+        assert_eq!(hk_has(h, cstr("pkg.on").as_ptr()), 1, "clone is independent");
+        let path = std::env::temp_dir().join("hk_ffi_roundtrip.hk");
+        let p = cstr(path.to_str().unwrap());
+        assert_eq!(hk_write_file(h, p.as_ptr()), 1);
+        let back = hk_parse_file(p.as_ptr());
+        assert_ne!(back, 0);
+        unsafe { assert_eq!(from_c(hk_get_string(back, cstr("pkg.name").as_ptr())), "demo"); }
+        let _ = std::fs::remove_file(path);
+        for x in [h, c, back] { hk_free(x); }
+    }
+
+    #[test]
+    fn version_matches_cargo() {
+        unsafe { assert_eq!(from_c(hk_version()), env!("CARGO_PKG_VERSION")); }
+    }
+
+    #[test]
+    fn array_get_bool_reads_bools() {
+        let t = cstr("[a]\n-> flags => [true, false, 1]\n");
+        let h = hk_parse(t.as_ptr());
+        assert_eq!(hk_array_get_bool(h, cstr("a.flags").as_ptr(), 0), 1);
+        assert_eq!(hk_array_get_bool(h, cstr("a.flags").as_ptr(), 1), 0);
+        assert_eq!(hk_array_get_bool(h, cstr("a.flags").as_ptr(), 2), 0);
+        hk_free(h);
     }
 }
