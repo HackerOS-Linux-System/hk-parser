@@ -1,6 +1,6 @@
 [package]
 -> name        => hk-parser
--> version     => 0.3.2
+-> version     => 4.0.0
 -> description => H# bindings for hk-parser: parses and serializes HackerOS .hk config files (sections, typed values, arrays, interpolation) without re-implementing the grammar in H#
 -> authors     => ["HackerOS Team <hackeros068@gmail.com>"]
 -> license     => MIT
