@@ -1,46 +1,59 @@
-# hk-parser — Lua bindings (LuaRocks)
+# hk-parser — Lua library (LuaRocks)
 
-Parse, query, edit and write HackerOS `.hk` configuration files from Lua. The
-parser is the Rust crate in this repository, compiled into a native module
-(`hk_parser_core`, source: `../src/lua.rs`, built with
-[mlua](https://crates.io/crates/mlua)); `lua/hk_parser.lua` is the small
-pure-Lua API you `require`.
+Parse, query, edit and write HackerOS `.hk` configuration files from Lua.
 
-Tested on Lua 5.1, 5.2, 5.3, 5.4 and LuaJIT (Linux). `lua55` is wired up but
-not tested; macOS (`build.rs` adds the linker flags) and Windows are untested.
+**Since 4.0 this is pure Lua.** The parser, the `${...}` resolver and the serializer
+are a line-by-line port of the Rust crate (`../src/*.rs`), so there is **no native
+module, no Rust toolchain and no linking** — copy `lua/` anywhere on `package.path`
+and it works. Behaviour is 1:1 with the Rust implementation (and therefore with the
+H# `bit.io` binding): same grammar, same error messages and line/column numbers,
+same output formatting. That is verified by differential tests against the Rust
+crate — see [`../tests/parity`](../tests/parity/README.md).
+
+Works on Lua 5.1, 5.2, 5.3, 5.4 and LuaJIT (CI-tested); 5.5 should work, it only
+uses core string/table functions.
 
 ## Layout
 
 ```
 luarocks/
-├── hk-parser-scm-1.rockspec     dev rockspec (git main)
-├── hk-parser-0.3.2-1.rockspec   release rockspec (needs a v0.3.2 git tag)
-├── lua/hk_parser.lua            the facade: require "hk_parser"
-├── test/run.lua                 self-contained test-suite (45 tests, no busted)
+├── hk-parser-scm-1.rockspec      dev rockspec (git main)
+├── hk-parser-4.0.0-1.rockspec    release rockspec (needs a v4.0.0 git tag)
+├── lua/
+│   ├── hk_parser.lua             the API you `require "hk_parser"`
+│   ├── hk_parser_core.lua        compatibility shim (was the native module before 4.0)
+│   └── hk_parser/                1:1 port of the Rust crate
+│       ├── core.lua              port of the former src/lua.rs binding — Config object, Lua <-> .hk conversion
+│       ├── parser.lua            src/parser.rs
+│       ├── resolve.lua           src/resolve.rs — `${...}`, dotted paths, set/delete
+│       ├── serialize.lua         src/serialize.rs
+│       ├── error.lua             src/error.rs  — HkError, rustc-style rendering
+│       ├── value.lua             src/value.rs
+│       ├── omap.lua              insertion-ordered map (Rust `IndexMap`)
+│       └── util.lua              Rust std behaviour: Unicode trim, `lines`, lossy UTF-8, f64 Display
+├── bin/hk-parser.lua             command line tool (same flags as the Rust binary)
+├── test/run.lua                  self-contained test-suite (56 tests, no busted)
 └── examples/basic.lua
 ```
 
 ## Install
 
-Needs a Rust toolchain (`cargo`, a recent one — the dependency tree wants
-edition 2024 support, i.e. Rust ≥ 1.85) at install time.
-
 ```sh
-luarocks install luarocks-build-rust-mlua
+luarocks install hk-parser                                   # from luarocks.org
 # from a checkout (repo root):
 luarocks --local make luarocks/hk-parser-scm-1.rockspec
-luarocks --local test luarocks/hk-parser-scm-1.rockspec     # optional
+luarocks --local test luarocks/hk-parser-scm-1.rockspec      # optional
 ```
 
-Without LuaRocks (module only, into `dist/lua/`):
+(Some distro builds of `luarocks` insist on the Lua *headers* being installed even for
+pure-Lua rocks — e.g. `liblua5.4-dev` on Debian/Ubuntu.)
+
+Without LuaRocks just run it from the checkout:
 
 ```sh
-hl build.hl -- lua-test            # Lua 5.4: build + run the tests
-hl build.hl -- lua-test luajit     # or lua51 lua52 lua53 lua55 luajit
-# by hand:
-cargo build --release --lib --features lua54
-cp target/release/libhk_parser.so hk_parser_core.so
-LUA_PATH='luarocks/lua/?.lua' LUA_CPATH='./?.so' lua5.4 luarocks/test/run.lua
+LUA_PATH='luarocks/lua/?.lua' lua5.4 luarocks/test/run.lua   # tests
+hl build.hl -- lua luajit                                     # same via build.hl (lua51 lua53 lua54 luajit …)
+lua luarocks/bin/hk-parser.lua -i examples/config.hk -r       # CLI
 ```
 
 ## Usage
@@ -75,7 +88,7 @@ assert(cfg:write_file("config.hk"))
 | `decode(text [, opts])` / `decode_file(path [, opts])` | plain table or `nil, err, info` |
 | `encode(tbl)` | `.hk` text or `nil, err, info` |
 | `encode_file(tbl, path)` | `true` or `nil, err, info` |
-| `is_config(x)`, `VERSION`, `core` (raw native module) | |
+| `is_config(x)`, `VERSION`, `core` (raw core layer, `require "hk_parser.core"`) | |
 
 `opts = { resolve = true }` expands `${section.key}` / `${env:NAME}` immediately.
 
@@ -128,6 +141,7 @@ Note the parser itself expands dotted keys in a *file* (`-> a.b => 1` becomes
 
 ## Publishing to luarocks.org
 
-1. tag the release (`git tag v0.3.2 && git push --tags`), keep the version in
-   `Cargo.toml` and `hk-parser-<ver>-1.rockspec` in sync;
-2. `luarocks upload luarocks/hk-parser-0.3.2-1.rockspec --api-key=…`.
+1. tag the release (`git tag v4.0.0 && git push --tags`), keep the version in
+   `Cargo.toml`, `Bit.hk`, `luarocks/lua/hk_parser/core.lua` and
+   `hk-parser-<ver>-1.rockspec` in sync;
+2. `luarocks upload luarocks/hk-parser-4.0.0-1.rockspec --api-key=…`.
