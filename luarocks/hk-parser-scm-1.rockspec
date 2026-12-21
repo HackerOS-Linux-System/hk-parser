@@ -8,43 +8,42 @@ source = {
 }
 
 description = {
-   summary = "Lua bindings for hk-parser: parse, query, edit and write HackerOS .hk config files",
+   summary = "Pure-Lua parser for HackerOS .hk config files: parse, query, edit and write (1:1 with the Rust crate)",
    detailed = [[
-      Lua bindings for the hk-parser Rust crate. Parses HackerOS `.hk`
-      configuration files (sections, typed values, nested maps, arrays,
-      `${section.key}` / `${env:VAR}` interpolation), lets you query and edit
-      them with dotted paths and writes them back with key order preserved.
-      The parser itself is the Rust crate, compiled into a native module.
+      Parses HackerOS `.hk` configuration files (sections, typed values, nested
+      maps, arrays, `${section.key}` / `${env:VAR}` interpolation), lets you
+      query and edit them with dotted paths and writes them back with key order
+      preserved. Since 4.0 the library is written in pure Lua - a 1:1 port of
+      the Rust reference implementation - so it needs no Rust toolchain, no
+      native module and no linking. Lua 5.1 - 5.5 and LuaJIT.
    ]],
    homepage = "https://github.com/HackerOS-Linux-System/hk-parser",
    license = "MIT",
-   labels = { "config", "parser", "hackeros", "rust" },
+   labels = { "config", "parser", "hackeros" },
 }
 
 dependencies = {
    "lua >= 5.1",
 }
 
--- Needs a Rust toolchain (cargo) at install time. The backend picks the
--- matching mlua feature (lua51..lua55 / luajit) from the Lua version that
--- LuaRocks runs under.
-build_dependencies = {
-   "luarocks-build-rust-mlua",
-}
-
+-- Pure Lua: nothing to compile, so no Lua headers / compiler are needed.
 build = {
-   type = "rust-mlua",
-   -- [Lua module name] = Cargo library name (`[lib] name` in Cargo.toml)
-   modules = {
-      hk_parser_core = "hk_parser",
-   },
-   -- The `lua*` features live in Cargo.toml; the CLI binary isn't needed here.
-   cargo_extra_args = { "--lib" },
-   default_features = false,
-   -- Pure-Lua facade: `require "hk_parser"` (wraps `hk_parser_core`).
+   type = "none",
    install = {
       lua = {
-         hk_parser = "luarocks/lua/hk_parser.lua",
+         ["hk_parser"]           = "luarocks/lua/hk_parser.lua",
+         ["hk_parser_core"]      = "luarocks/lua/hk_parser_core.lua",
+         ["hk_parser.core"]      = "luarocks/lua/hk_parser/core.lua",
+         ["hk_parser.error"]     = "luarocks/lua/hk_parser/error.lua",
+         ["hk_parser.omap"]      = "luarocks/lua/hk_parser/omap.lua",
+         ["hk_parser.parser"]    = "luarocks/lua/hk_parser/parser.lua",
+         ["hk_parser.resolve"]   = "luarocks/lua/hk_parser/resolve.lua",
+         ["hk_parser.serialize"] = "luarocks/lua/hk_parser/serialize.lua",
+         ["hk_parser.util"]      = "luarocks/lua/hk_parser/util.lua",
+         ["hk_parser.value"]     = "luarocks/lua/hk_parser/value.lua",
+      },
+      bin = {
+         ["hk-parser"] = "luarocks/bin/hk-parser.lua",
       },
    },
 }
