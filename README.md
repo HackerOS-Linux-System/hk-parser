@@ -19,6 +19,13 @@ This crate aims to provide a professional, robust tool for handling configuratio
 - **Serialization**: Serialize back to `.hk` format while preserving structure and order.
 - **Validation**: (Planned) Schema-based validation using `.hks` files.
 
+**One format, three implementations, one behaviour.** The Rust crate is the reference; the
+[H# binding](#h-bindings-bitio) links it, while the [Lua library](#lua-library-luarocks) is an
+independent pure-Lua rewrite that needs no Rust and no linking. (The Wren port now lives in the
+HackerOS Wren standard library, `wren-std` → `std/hk`.)
+All of them produce identical results — same grammar, same error messages and line/column numbers, same
+output — which is checked by [differential tests](tests/parity/README.md).
+
 This README provides a comprehensive guide, including installation, usage examples, detailed explanations of features, API reference, and troubleshooting tips.
 
 ## Table of Contents
@@ -42,7 +49,8 @@ This README provides a comprehensive guide, including installation, usage exampl
   - [Serialization Example](#serialization-example)
   - [Derive Macro Example](#derive-macro-example)
   - [Error Handling Example](#error-handling-example)
-- [Lua bindings (LuaRocks)](#lua-bindings-luarocks)
+- [H# bindings (`bit.io`)](#h-bindings-bitio)
+- [Lua library (LuaRocks)](#lua-library-luarocks)
 - [Contributing](#contributing)
 - [License](#license)
 - [Changelog](#changelog)
@@ -54,7 +62,7 @@ Add `hk-parser` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-hk-parser = "3.2.1"
+hk-parser = "4.0"
 ```
 
 If you need the derive macro, ensure your crate enables proc-macros (it's included by default).
@@ -356,15 +364,13 @@ error: Expected key or map header
   hint: every non-blank, non-comment line must start with one or more '-' followed by '>', e.g. "-> key => value"
 ```
 
-## H# bindings (`bytes-io`)
+## H# bindings (`bit.io`)
 
-Since 3.2.2, this repo also ships H# bindings so H# code — including the
-`bytes` package manager itself, which currently reads `Bytes.hk`/`bytes.hk`
-through its own small hand-rolled reader in `src/config.h#` — can parse
-`.hk` files through this crate's real, full grammar instead:
+The H# library (`bit.io`, manifest `Bit.hk`, source `src/bit-io/main.h#`) lets H# code — including
+the `bit` package manager itself — parse `.hk` files through this crate's real, full grammar:
 
 ```hsharp
-use "bytes-io" from "hk"
+use "bit-io" from "hk"
 
 let cfg = hk::parse_file("config.hk")
 if !cfg.is_valid() is
@@ -379,33 +385,35 @@ else is
 end
 ```
 
+Since 4.0 the H# API has the same operations as the Lua library: besides `parse`,
+`parse_file`, the typed getters, `keys`, `resolve` and `to_string_hk` it now offers `hk::new()`,
+`set` / `set_number` / `set_bool`, `delete`, `clone`, `write_file`, `array_get_bool` and
+`hk::version()`.
+
 How it fits together:
 
-- `src/ffi.rs` is a thin `extern "C"` adapter (handle-based, with a
-  `hk_last_error()`/`hk_free_string()` pair for error/memory handling)
-  over the existing `parse_hk`/`resolve_interpolations`/`serialize_hk`/
-  `HkValue` API — no parsing logic is duplicated there.
-- `Cargo.toml`'s `crate-type` includes `"cdylib"`, so `cargo build --release`
-  also produces `target/release/libhk_parser.so` (`.dylib` on macOS).
-- `src/bytes-io/main.h#` is the H# side: an `extern dynamic [c, "hk_parser"]`
-  block plus a friendly `HkConfig` wrapper, in the same style as the
-  `std/toml.h#`/`std/yaml.h#`/`std/json.h#` modules.
-- `Bytes.hk` at the repo root is this H# library's own manifest (for the
-  `bytes` package manager), separate from the Cargo build above.
+- `src/ffi.rs` is a thin `extern "C"` adapter (handle-based, with a `hk_last_error()` /
+  `hk_free_string()` pair for error/memory handling) over the `parse_hk` / `resolve_interpolations` /
+  `serialize_hk` / `set_value_by_path` API — no parsing logic is duplicated there.
+- `Cargo.toml`'s `crate-type` includes `"cdylib"`, so `cargo build --release` also produces
+  `target/release/libhk_parser.so` (`.dylib` on macOS).
+- `src/bit-io/main.h#` is the H# side: an `extern static [c, "hk_parser"]` block plus a friendly
+  `HkConfig` wrapper, in the same style as the `std/toml.h#` / `std/yaml.h#` / `std/json.h#` modules.
+- `Bit.hk` at the repo root is this H# library's own manifest, separate from the Cargo build.
 
-Build the native library once (`cargo build --release`), make sure
-`libhk_parser.so` is on the loader's search path, then `use "bytes-io"`
-from any H# project.
+Build the native library once (`cargo build --release`), make sure `libhk_parser.so` is on the
+loader's search path, then `use "bit-io"` from any H# project.
 
-## Lua bindings (LuaRocks)
+## Lua library (LuaRocks)
 
-`hk-parser` ships a LuaRocks package (`luarocks/`): the Rust parser compiled
-into a native Lua module (via [mlua](https://crates.io/crates/mlua)) plus a
-small pure-Lua facade. Works with Lua 5.1 – 5.4 and LuaJIT (5.5 is wired up
-through the `lua55` feature but untested).
+**Pure Lua since 4.0 — no Rust, no native module, no linking.** `luarocks/lua/hk_parser/` is a
+line-by-line port of the Rust crate (parser, `${...}` resolver, serializer, error rendering) with the
+same behaviour down to the last byte (Rust's Unicode `trim`, `str::lines`, lossy UTF-8 and shortest
+round-trip `f64` printing are reproduced too). Lua 5.1 – 5.4 and LuaJIT.
 
 ```sh
-luarocks install luarocks-build-rust-mlua      # build backend (needs cargo)
+luarocks install hk-parser
+# or from a checkout:
 luarocks --local make luarocks/hk-parser-scm-1.rockspec
 ```
 
@@ -413,11 +421,12 @@ luarocks --local make luarocks/hk-parser-scm-1.rockspec
 local hk  = require("hk_parser")
 local cfg = assert(hk.load("config.hk", { resolve = true }))
 print(cfg:get_string("global.name"), cfg:get_number("global.database.port", 5432))
-cfg:set("global.version", 3):write_file("config.hk")
+cfg:set("global.version", 4):write_file("config.hk")
 ```
 
-Full API, error conventions and build notes: [`luarocks/README.md`](luarocks/README.md).
-Build and test everything with `hl build.hl -- all` (see `build.hl`).
+Full API, error conventions and layout: [`luarocks/README.md`](luarocks/README.md). A
+`hk-parser` command line tool (same flags as the Rust binary) is installed with the rock.
+`hl build.hl -- lua` runs the tests; `hl build.hl -- parity` runs the Rust ⇄ Lua comparison.
 
 ## Contributing
 
@@ -427,7 +436,7 @@ Contributions welcome! Fork the repo, create a branch, submit a PR.
 - Build docs: `cargo doc --open`
 - Issues: Report bugs or feature requests on GitHub.
 
-Project layout (since 3.2.1 — previously one big `src/lib.rs`):
+Project layout:
 
 | File                    | Contents                                              |
 |-------------------------|--------------------------------------------------------|
@@ -436,10 +445,12 @@ Project layout (since 3.2.1 — previously one big `src/lib.rs`):
 | `src/parser.rs`         | `parse_hk`, `load_hk_file`, everything they call        |
 | `src/resolve.rs`        | `resolve_interpolations` (`${...}` interpolation)       |
 | `src/serialize.rs`      | `serialize_hk`, `write_hk_file`                          |
-| `src/ffi.rs`            | C ABI adapter for the H# `bytes-io` bindings            |
-| `src/bytes-io/main.h#`  | the H# bindings themselves ("bytes-io")                 |
+| `src/ffi.rs`            | C ABI adapter for the H# `bit.io` bindings              |
+| `src/bit-io/main.h#`    | the H# bindings themselves ("bit.io")                   |
 | `src/tests.rs`          | the Rust test suite                                     |
 | `src/lib.rs`            | module declarations + the crate-root `pub use` re-exports |
+| `luarocks/lua/`         | pure-Lua port (`hk_parser.lua` + `hk_parser/*.lua`), CLI, tests |
+| `tests/parity/`         | differential tests: Rust reference vs. Lua              |
 
 ## License
 
@@ -450,29 +461,30 @@ MIT License. See [LICENSE](LICENSE).
 See [CHANGELOG.md](CHANGELOG.md) for the full history. Highlights of the
 latest release:
 
-### Unreleased
+### 4.0.0
 
-- **Added:** Lua bindings for LuaRocks (`src/lua.rs`, `luarocks/`) behind the
-  `lua51`…`lua55` / `luajit` Cargo features; `crate-type` now includes
-  `cdylib`; `build.rs` adds the macOS linker flags for the Lua module.
-- **Added:** `set_value_by_path`, `remove_value_by_path`, segment-based
-  variants, `get_value_by_keys`, `parse_path`, `HkValue::type_name`; and
-  `get_value_by_path` is now public.
-- **Fixed:** `${a.b[4][0]}` — chained array indices in paths and
-  interpolation (previously "invalid reference").
-- **Fixed:** `examples/config.hk` did not parse (two skipped nesting levels).
-- **Added:** CI — `build.yml` (manual run lets you pick `all` / Rust / Lua /
-  H#+bit; the H# job downloads `h#` and `bit` and runs `bit`) and
-  `publish.yml` (manual: crates.io / LuaRocks / both, dry-run by default).
-- **Changed:** `build.hl` now has `debug`/`test`/`lint`/`doc`/`lua`/
-  `lua-test`/`lua-install`/`all`/`clean`/`help` targets.
+- **Changed (breaking for Lua users):** the Lua library is **pure Lua** — a 1:1 port of the Rust
+  crate. No more `mlua`, no `hk_parser_core` native module, no `luarocks-build-rust-mlua`, no Rust
+  toolchain at install time. `require "hk_parser"` is unchanged; `require "hk_parser_core"` still works
+  (it is now a Lua shim). The `lua51`…`lua55` / `luajit` Cargo features, `src/lua.rs` and `build.rs`
+  are gone.
+- **Added:** a Wren port (`wren/`, since moved to the HackerOS Wren standard library `std/hk`), a Lua command line tool (`luarocks/bin/hk-parser.lua`), and
+  differential tests (`tests/parity/`) that compare the Lua port with the Rust crate on
+  generated documents.
+- **Added (H#):** `new`, `clone`, `set`, `set_number`, `set_bool`, `delete`, `write_file`,
+  `array_get_bool`, `version` in `bit-io`, backed by new `hk_*` functions in `src/ffi.rs`.
+- **Fixed:** a lone `"` as a value (`-> x => "`) panicked (`slice index starts at 1 but ends at 0`);
+  it is now parsed as the plain string `"`.
+- **Version:** crate, rockspec, `Bit.hk` and Lua are all `4.0.0`.
+- Everything from the former *Unreleased* section (path API, `${a.b[4][0]}`, CI, `build.hl`
+  targets) ships in 4.0.0 — see [CHANGELOG.md](CHANGELOG.md).
 
 ### 3.2.2
 
-- **Added:** H# bindings ("bytes-io") — see [H# bindings](#h-bindings-bytes-io)
+- **Added:** H# bindings ("bit-io") — see [H# bindings](#h-bindings-bitio)
   above. New `src/ffi.rs` (a thin `extern "C"` adapter over the
   existing parse/resolve/serialize API, no grammar duplicated) and
-  `src/bytes-io/main.h#` (the H# side). `Cargo.toml`'s `crate-type`
+  `src/bit-io/main.h#` (the H# side). `Cargo.toml`'s `crate-type`
   now includes `"cdylib"` so `cargo build --release` also produces
   `libhk_parser.so`/`.dylib`. `resolve::get_value_by_path` is now
   `pub(crate)` so the FFI layer can reuse the same dotted-path walk
