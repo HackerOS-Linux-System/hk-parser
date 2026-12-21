@@ -617,3 +617,12 @@ fn nested_array_index_paths_resolve() {
     assert_eq!(get_value_by_path("arrays.mixed[1]", &cfg).unwrap().as_string().unwrap(), "text");
     assert!(get_value_by_path("arrays.mixed", &cfg).unwrap().as_array().is_ok());
 }
+
+// ─── 4.0 ────────────────────────────────────────────────────────────────────
+
+#[test]
+fn lone_double_quote_is_a_plain_string_not_a_panic() {
+    // `"` both starts and ends with a quote; slicing `s[1..0]` used to panic.
+    let cfg = parse_hk("[a]\n-> x => \"\n").unwrap();
+    assert_eq!(get_value_by_path("a.x", &cfg).unwrap().as_string().unwrap(), "\"");
+}
