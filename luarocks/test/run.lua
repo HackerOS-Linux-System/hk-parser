@@ -534,6 +534,83 @@ test("a real .hk file from the repository", function()
   eq(c:get_string("deep.x.y.z"), "nested value")
 end)
 
+-- ─── 4.0: pure-Lua core ───────────────────────────────────────────────────
+
+test("version is 4.0.0 and there is no native module", function()
+  eq(hk.VERSION, "4.0.0")
+  eq(require("hk_parser_core").version, "4.0.0")
+  truthy(package.searchpath == nil or package.searchpath("hk_parser_core", package.cpath) == nil, "no .so/.dll shipped")
+end)
+
+test("a lone double quote is a plain string (the Rust parser used to panic)", function()
+  local c = assert(hk.parse('[a]\n-> x => "\n'))
+  eq(c:get_string("a.x"), '"')
+end)
+
+test("f64 printing matches Rust's shortest round-trip Display", function()
+  local c = assert(hk.new())
+  c:set("n.a", 0.1 + 0.2):set("n.b", 1e21):set("n.c", 1e-7):set("n.d", -0.5):set("n.e", 123456.789)
+  eq(c:serialize(), "[n]\n- > a => 0.30000000000000004\n- > b => 1000000000000000000000\n- > c => 0.0000001\n- > d => -0.5\n- > e => 123456.789")
+end)
+
+test("Rust-only number literals: inf / nan / .5 / 5. / +1", function()
+  local c = assert(hk.parse("[a]\n-> a => inf\n-> b => -Infinity\n-> c => .5\n-> d => 5.\n-> e => +1\n-> f => NaN\n"))
+  eq(c:get_number("a.a"), math.huge)
+  eq(c:get_number("a.b"), -math.huge)
+  eq(c:get_number("a.c"), 0.5)
+  eq(c:get_number("a.d"), 5)
+  eq(c:get_number("a.e"), 1)
+  local nan = c:get_number("a.f")
+  truthy(nan ~= nan, "NaN")
+end)
+
+test("Unicode whitespace is trimmed like Rust (NBSP, ideographic space)", function()
+  local c = assert(hk.parse("[a]\n-> x => \194\160 hi \227\128\128\n"))
+  eq(c:get_string("a.x"), "hi")
+end)
+
+test("invalid UTF-8 in text is replaced with U+FFFD (lossy), like the Rust binding", function()
+  local c = assert(hk.parse("[a]\n-> x => a\255b\n"))
+  eq(c:get_string("a.x"), "a\239\191\189b")
+end)
+
+test("parse_file rejects invalid UTF-8 with an io error", function()
+  local path = os.tmpname()
+  local f = assert(io.open(path, "wb")); f:write("[a]\n-> x => \255\n"); f:close()
+  local c, msg, info = hk.load(path)
+  os.remove(path)
+  eq(c, nil)
+  eq(info.kind, "io")
+  truthy(msg:find("valid UTF%-8"), msg)
+end)
+
+test("missing file -> io error with the OS message", function()
+  local c, msg, info = hk.load("/definitely/not/here.hk")
+  eq(c, nil)
+  eq(info.kind, "io")
+  truthy(msg:find("No such file or directory", 1, true), msg)
+end)
+
+test("CRLF files parse and report the right line", function()
+  local c, _, info = hk.parse("[a]\r\n-> x => 1\r\noops\r\n")
+  eq(c, nil)
+  eq(info.line, 3)
+end)
+
+test("type-mismatch message uses Rust's Debug formatting", function()
+  local c = assert(hk.parse("[a]\n-> l => [1, \"x\"]\n"))
+  local ok, err = pcall(c.get_string, c, "a.l")  -- typed getters raise on a type mismatch
+  eq(ok, false)
+  truthy(tostring(err):find('a.l: Type mismatch: expected string, found Array([Number(1.0), String("x")])', 1, true), err)
+end)
+
+test("cyclic and invalid references", function()
+  local c, _, info = hk.parse("[a]\n-> x => ${a.y}\n-> y => ${a.x}\n", { resolve = true })
+  eq(c, nil); eq(info.kind, "cycle")
+  c, _, info = hk.parse("[a]\n-> x => ${a.nope}\n", { resolve = true })
+  eq(c, nil); eq(info.kind, "reference")
+end)
+
 -- ─── report ────────────────────────────────────────────────────────────────
 
 print(("\n%d passed, %d failed  (%s, hk-parser %s)"):format(passed, failed, _VERSION, hk.VERSION))
